@@ -1,3 +1,73 @@
+
+<!-- FIREBASE CONNECTION -->
+<script type="module">
+  import { initializeApp }
+    from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
+
+  import {
+    getAuth,
+    signInWithEmailAndPassword,
+    signOut,
+    onAuthStateChanged
+  } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
+
+  import {
+    getFirestore
+  } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
+
+  // Your existing Firebase project configuration
+  const firebaseConfig = {
+    apiKey: "AIzaSyCvs5svezcvzamrnx8g2D2Z9ZPQxTdO9bc",
+    authDomain: "kips-exam-result-system.firebaseapp.com",
+    projectId: "kips-exam-result-system",
+    storageBucket: "kips-exam-result-system.firebasestorage.app",
+    messagingSenderId: "69501805438",
+    appId: "1:69501805438:web:db2af14c1531546958092f",
+    measurementId: "G-F54J35X3JC"
+  };
+
+  // Initialize Firebase
+  const app = initializeApp(firebaseConfig);
+
+  // Initialize Authentication and Firestore
+  const auth = getAuth(app);
+  const db = getFirestore(app);
+
+  // Make Firebase services accessible to your website
+  window.firebaseApp = app;
+  window.firebaseAuth = auth;
+  window.firebaseDB = db;
+
+  // Login function
+  window.firebaseLogin = async function(email, password) {
+    try {
+      const result = await signInWithEmailAndPassword(
+        auth, email, password
+      );
+      return result.user;
+    } catch (error) {
+      console.error("Firebase Login Error:", error);
+      throw error;
+    }
+  };
+
+  // Logout function
+  window.firebaseLogout = async function() {
+    await signOut(auth);
+  };
+
+  // Check login status
+  onAuthStateChanged(auth, (user) => {
+    if (user) {
+      console.log("Firebase Connected: User logged in", user.email);
+    } else {
+      console.log("Firebase Connected: No user logged in");
+    }
+  });
+
+  console.log("Firebase successfully initialized!");
+</script>
+
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"></head><body><title>KIPS College · Exam Result System</title>
 <meta name="claude:search" content="Offline exam result software for a college send-up examination. Enter marks subject-wise and section-wise, see section results, positions, fail lists and toppers, and export award lists and result sheets to Excel. Works like a school management or gazette tool.">
 <meta name="claude:viewport-fit-sides" content="cover">
