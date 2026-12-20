@@ -1,74 +1,74 @@
-
-<!-- FIREBASE CONNECTION -->
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>KIPS College · Exam Result System</title>
 <script type="module">
-  import { initializeApp }
-    from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
+/* ===== FIREBASE (Auth + Firestore) =====
+   Project: kips-exam-result-system. Data is stored as chunked JSON text in collection "kips_state"
+   (docs: meta, c0, c1, ...) because one Firestore document cannot exceed 1 MB. */
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
+import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged,
+         setPersistence, browserLocalPersistence, browserSessionPersistence }
+  from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
+import { getFirestore, collection, doc, getDocs, writeBatch, onSnapshot }
+  from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
 
-  import {
-    getAuth,
-    signInWithEmailAndPassword,
-    signOut,
-    onAuthStateChanged
-  } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
+const firebaseConfig = {
+  apiKey: "AIzaSyCvs5svezcvzamrnx8g2D2Z9ZPQxTdO9bc",
+  authDomain: "kips-exam-result-system.firebaseapp.com",
+  projectId: "kips-exam-result-system",
+  storageBucket: "kips-exam-result-system.firebasestorage.app",
+  messagingSenderId: "69501805438",
+  appId: "1:69501805438:web:db2af14c1531546958092f",
+  measurementId: "G-F54J35X3JC"
+};
 
-  import {
-    getFirestore
-  } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
-
-  // Your existing Firebase project configuration
-  const firebaseConfig = {
-    apiKey: "AIzaSyCvs5svezcvzamrnx8g2D2Z9ZPQxTdO9bc",
-    authDomain: "kips-exam-result-system.firebaseapp.com",
-    projectId: "kips-exam-result-system",
-    storageBucket: "kips-exam-result-system.firebasestorage.app",
-    messagingSenderId: "69501805438",
-    appId: "1:69501805438:web:db2af14c1531546958092f",
-    measurementId: "G-F54J35X3JC"
-  };
-
-  // Initialize Firebase
+try {
   const app = initializeApp(firebaseConfig);
-
-  // Initialize Authentication and Firestore
   const auth = getAuth(app);
   const db = getFirestore(app);
+  const COL = "kips_state", CHUNK = 300000;   /* 300k chars stays well under the 1 MB document limit */
 
-  // Make Firebase services accessible to your website
-  window.firebaseApp = app;
-  window.firebaseAuth = auth;
-  window.firebaseDB = db;
-
-  // Login function
-  window.firebaseLogin = async function(email, password) {
-    try {
-      const result = await signInWithEmailAndPassword(
-        auth, email, password
-      );
-      return result.user;
-    } catch (error) {
-      console.error("Firebase Login Error:", error);
-      throw error;
+  window.fb = {
+    auth, db,
+    setPersist: keep => setPersistence(auth, keep ? browserLocalPersistence : browserSessionPersistence),
+    signIn: (email, pw) => signInWithEmailAndPassword(auth, email, pw).then(r => r.user),
+    signOut: () => signOut(auth),
+    onUser: cb => onAuthStateChanged(auth, cb),
+    /* read all chunks; returns null when nothing is stored yet */
+    async load() {
+      const snap = await getDocs(collection(db, COL));
+      let meta = null; const parts = {};
+      snap.forEach(d => { if (d.id === "meta") meta = d.data(); else parts[d.id] = d.data().data; });
+      if (!meta) return null;
+      let text = "";
+      for (let i = 0; i < meta.n; i++) {
+        if (typeof parts["c" + i] !== "string") throw new Error("Cloud data is incomplete (missing part " + i + ")");
+        text += parts["c" + i];
+      }
+      return { meta, text };
+    },
+    /* write everything in ONE atomic batch; stale chunks are removed */
+    async save(text, cid, email, oldN) {
+      const n = Math.max(1, Math.ceil(text.length / CHUNK));
+      const ts = Date.now();
+      const b = writeBatch(db);
+      for (let i = 0; i < n; i++) b.set(doc(db, COL, "c" + i), { i, data: text.slice(i * CHUNK, (i + 1) * CHUNK) });
+      for (let i = n; i < (oldN || 0); i++) b.delete(doc(db, COL, "c" + i));
+      b.set(doc(db, COL, "meta"), { n, ts, cid, by: email || "", size: text.length, v: 1 });
+      await b.commit();
+      return { n, ts };
+    },
+    watch(cb, errCb) {
+      return onSnapshot(doc(db, COL, "meta"), s => { if (!s.metadata.hasPendingWrites && s.exists()) cb(s.data()); }, errCb);
     }
   };
-
-  // Logout function
-  window.firebaseLogout = async function() {
-    await signOut(auth);
-  };
-
-  // Check login status
-  onAuthStateChanged(auth, (user) => {
-    if (user) {
-      console.log("Firebase Connected: User logged in", user.email);
-    } else {
-      console.log("Firebase Connected: No user logged in");
-    }
-  });
-
-  console.log("Firebase successfully initialized!");
+  console.log("Firebase initialized");
+  window.dispatchEvent(new Event("fb-ready"));
+} catch (e) {
+  console.error("Firebase init failed", e);
+  window.fbError = e;
+  window.dispatchEvent(new Event("fb-error"));
+}
 </script>
-
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"></head><body><title>KIPS College · Exam Result System</title>
+</head><body>
 <meta name="claude:search" content="Offline exam result software for a college send-up examination. Enter marks subject-wise and section-wise, see section results, positions, fail lists and toppers, and export award lists and result sheets to Excel. Works like a school management or gazette tool.">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -466,13 +466,136 @@ try{const r=localStorage.getItem(KEY);if(r)S=JSON.parse(r)}catch(e){}
 if(!S||!S.students)S=seedState();
 if(!S.prefs)S.prefs={entryMode:'total'};migrateTotal(S);
 let ver=0,cache=null,saveT=0,lastSaved=null;
+/* ===== cloud sync (Firestore) ===== */
+const CID=Math.random().toString(36).slice(2,10);
+const CK={ts:KEY+'_cts',n:KEY+'_cn',dirty:KEY+'_dirty',bak:KEY+'_localbak'};
+const lget=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
+const lset=(k,v)=>{try{if(v==null)localStorage.removeItem(k);else localStorage.setItem(k,v)}catch(e){}};
+const cloud={on:false,ready:false,state:'off',msg:'',user:null,t:0,retry:0,busy:false,rev:0,unwatch:null,oldN:+lget(CK.n)||0,lastTs:+lget(CK.ts)||0};
+const hasWork=()=>{try{return Object.keys(S.marks||{}).length>0||(S.T&&S.T.tests||[]).some(t=>Object.keys(t.marks||{}).length>0)}catch(e){return false}};
+function cloudErr(e){
+  const c=(e&&e.code)||'';
+  if(/permission-denied/.test(c))return 'Firestore rules do not allow this account';
+  if(/unavailable|network|deadline/.test(c))return 'No internet connection';
+  if(/unauthenticated/.test(c))return 'Signed out. Please sign in again';
+  return c||(e&&e.message)||'unknown error';
+}
+function cloudMark(){
+  if(!(cloud.on&&cloud.ready))return;
+  cloud.rev++;lset(CK.dirty,'1');cloudSchedule();
+}
+function cloudSchedule(delay){
+  clearTimeout(cloud.t);cloud.state='sync';paintSaved();
+  cloud.t=setTimeout(cloudPush,delay==null?1500:delay);
+}
+async function cloudPush(){
+  clearTimeout(cloud.t);cloud.t=0;
+  if(!(cloud.on&&cloud.ready&&window.fb))return;
+  if(cloud.busy){cloud.again=true;return}
+  if(!S||!S.students||!S.students.length)return;      /* never upload an empty state */
+  cloud.busy=true;cloud.again=false;cloud.state='sync';paintSaved();
+  const rev=cloud.rev;
+  try{
+    const r=await fb.save(JSON.stringify(S),CID,cloud.user&&cloud.user.email,cloud.oldN);
+    cloud.oldN=r.n;cloud.lastTs=r.ts;lset(CK.n,String(r.n));lset(CK.ts,String(r.ts));
+    if(rev===cloud.rev)lset(CK.dirty,null);
+    cloud.state='ok';cloud.msg='';clearTimeout(cloud.retry);
+  }catch(e){
+    console.error('Cloud save failed',e);
+    const m=cloudErr(e);
+    if(cloud.state!=='err'||cloud.msg!==m)toast('Cloud save failed: '+m,true);
+    cloud.state='err';cloud.msg=m;
+    clearTimeout(cloud.retry);cloud.retry=setTimeout(()=>cloudSchedule(0),30000);
+  }
+  cloud.busy=false;
+  if(cloud.state==='ok'&&(rev!==cloud.rev||cloud.again))cloudSchedule(300);
+  paintSaved();
+}
+async function cloudFlush(){
+  if(cloud.t){clearTimeout(cloud.t);cloud.t=0}
+  if(cloud.on&&cloud.ready&&lget(CK.dirty)==='1'){
+    for(let i=0;i<20&&cloud.busy;i++)await new Promise(r=>setTimeout(r,150));
+    await cloudPush();
+  }
+}
+function adopt(r){
+  const obj=JSON.parse(r.text);
+  if(!obj||!Array.isArray(obj.students))throw new Error('Cloud data is not valid');
+  if(S&&S.students&&S.students.length){try{if(JSON.stringify(S)!==r.text)lset(CK.bak,JSON.stringify(S))}catch(e){}}
+  S=obj;if(!S.prefs)S.prefs={entryMode:'total'};migrateTotal(S);
+  ver++;cache=null;
+  try{localStorage.setItem(KEY,JSON.stringify(S));storeOK=true}catch(e){storeOK=false}
+  cloud.oldN=r.meta.n;cloud.lastTs=r.meta.ts;lset(CK.n,String(r.meta.n));lset(CK.ts,String(r.meta.ts));lset(CK.dirty,null);
+  render();
+}
+async function cloudPull(){
+  try{const r=await fb.load();if(r){adopt(r);toast('Latest data loaded')}}
+  catch(e){toast('Could not load cloud data: '+cloudErr(e),true)}
+}
+function cloudBanner(m){
+  const old=document.getElementById('cloudNew');if(old)old.remove();
+  const b=document.createElement('div');b.id='cloudNew';
+  b.style.cssText='position:fixed;left:50%;transform:translateX(-50%);top:12px;z-index:9999;background:#16233a;color:#fff;padding:10px 14px;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.3);display:flex;gap:12px;align-items:center;font:600 13px Inter,system-ui,sans-serif;max-width:92vw';
+  const bs='border:0;border-radius:7px;padding:6px 10px;font:inherit;cursor:pointer;';
+  b.innerHTML='<span>Newer data from '+esc(m.by||'another device')+' is available.</span><button type="button" id="cnLoad" style="'+bs+'background:#4db3ff;color:#06213f">Load latest</button><button type="button" id="cnX" style="'+bs+'background:transparent;color:#fff">Dismiss</button>';
+  document.body.appendChild(b);
+  b.querySelector('#cnX').onclick=()=>b.remove();
+  b.querySelector('#cnLoad').onclick=async()=>{b.remove();await cloudPull()};
+}
+async function cloudStart(user){
+  cloud.user=user;cloud.on=true;cloud.ready=false;cloud.state='sync';paintSaved();
+  try{
+    const r=await fb.load();
+    const dirty=lget(CK.dirty)==='1'||(!lget(CK.ts)&&hasWork());
+    if(r){
+      cloud.oldN=r.meta.n;
+      if(!dirty){ if(r.meta.ts!==cloud.lastTs)adopt(r); }
+      else if(r.meta.ts===cloud.lastTs){ cloud.ready=true;await cloudPush(); }
+      else{
+        const keepLocal=window.confirm('This device has changes that are not in the cloud, and the cloud also has newer data.\n\nOK = keep THIS device\'s data (overwrites the cloud)\nCancel = load the CLOUD data (this device\'s copy is kept as a backup)');
+        if(keepLocal){cloud.ready=true;await cloudPush();toast('This device\'s data was saved to the cloud')}
+        else adopt(r);
+      }
+    }else if(S&&S.students&&S.students.length){
+      cloud.ready=true;await cloudPush();
+      if(cloud.state==='ok')toast('Data uploaded to the cloud for the first time');
+    }
+    cloud.ready=true;
+    if(cloud.state!=='err')cloud.state='ok';
+    if(cloud.unwatch){try{cloud.unwatch()}catch(e){}}
+    cloud.unwatch=fb.watch(m=>{if(m.cid===CID||m.ts<=cloud.lastTs)return;cloudBanner(m)},()=>{});
+  }catch(e){
+    console.error('Cloud load failed',e);
+    cloud.state='err';cloud.msg=cloudErr(e);
+    toast('Cloud load failed: '+cloud.msg+'. Working with this device\'s copy.',true);
+    clearTimeout(cloud.retry);cloud.retry=setTimeout(()=>{if(cloud.on&&!cloud.ready)cloudStart(user)},20000);
+  }
+  paintSaved();
+}
+function cloudStop(){
+  clearTimeout(cloud.t);clearTimeout(cloud.retry);
+  if(cloud.unwatch){try{cloud.unwatch()}catch(e){}cloud.unwatch=null}
+  cloud.on=false;cloud.ready=false;cloud.state='off';cloud.user=null;
+  const b=document.getElementById('cloudNew');if(b)b.remove();
+  paintSaved();
+}
+window.__kipsCloud={start:cloudStart,stop:cloudStop,flush:cloudFlush};
+window.addEventListener('online',()=>{if(cloud.on&&cloud.ready&&lget(CK.dirty)==='1')cloudSchedule(0)});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&cloud.on&&cloud.ready&&lget(CK.dirty)==='1')cloudPush()});
+window.addEventListener('beforeunload',e=>{if(cloud.on&&lget(CK.dirty)==='1'){e.preventDefault();e.returnValue=''}});
 function save(){
   normSubjects();ver++;cache=null;clearTimeout(saveT);
-  saveT=setTimeout(()=>{try{localStorage.setItem(KEY,JSON.stringify(S));storeOK=true;lastSaved=new Date()}catch(e){storeOK=false}paintSaved()},300);
+  saveT=setTimeout(()=>{try{localStorage.setItem(KEY,JSON.stringify(S));storeOK=true;lastSaved=new Date()}catch(e){storeOK=false}paintSaved();cloudMark()},300);
 }
 function paintSaved(){
-  const t=storeOK?(lastSaved?'Saved '+lastSaved.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):'Auto-save on'):'Browser storage blocked. Download a backup.';
-  $$('.saved').forEach(e=>{e.className='saved'+(storeOK?'':' bad');e.innerHTML='<i></i>'+esc(t)});
+  let t=storeOK?(lastSaved?'Saved '+lastSaved.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):'Auto-save on'):'Browser storage blocked. Download a backup.';
+  let bad=!storeOK;
+  if(cloud.on){
+    if(cloud.state==='sync')t+=' · Syncing to cloud…';
+    else if(cloud.state==='ok')t+=' · Cloud ✓';
+    else if(cloud.state==='err'){t+=' · Cloud error: '+cloud.msg;bad=true}
+  }
+  $$('.saved').forEach(e=>{e.className='saved'+(bad?' bad':'');e.innerHTML='<i></i>'+esc(t)});
 }
 const secById=id=>S.sections.find(s=>s.id===id);
 const subjectsOf=sec=>S.subjects.filter(x=>x.year===sec.year&&x.group===sec.group);
@@ -2974,40 +3097,29 @@ if(!reduce&&matchMedia('(hover:hover)').matches){
 <script>
 (function(){
 'use strict';
-/* ---- SHA-256 (no external library) ---- */
-function sha256(s){
-  const K=[0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
-  const b=unescape(encodeURIComponent(s)),l=b.length,w=[];
-  for(let i=0;i<l;i++)w[i>>2]|=b.charCodeAt(i)<<(24-(i%4)*8);
-  w[l>>2]|=0x80<<(24-(l%4)*8);w[(((l+8)>>6)<<4)+15]=l*8;
-  let h=[0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
-  const rr=(x,n)=>(x>>>n)|(x<<(32-n));
-  for(let i=0;i<w.length;i+=16){
-    const a=new Array(64);
-    for(let t=0;t<64;t++){
-      if(t<16)a[t]=w[i+t]|0;
-      else{const s0=rr(a[t-15],7)^rr(a[t-15],18)^(a[t-15]>>>3),s1=rr(a[t-2],17)^rr(a[t-2],19)^(a[t-2]>>>10);a[t]=(a[t-16]+s0+a[t-7]+s1)|0}
-    }
-    let [A,B,C,D,E,F,G,H]=h;
-    for(let t=0;t<64;t++){
-      const S1=rr(E,6)^rr(E,11)^rr(E,25),ch=(E&F)^(~E&G),t1=(H+S1+ch+K[t]+a[t])|0,S0=rr(A,2)^rr(A,13)^rr(A,22),mj=(A&B)^(A&C)^(B&C),t2=(S0+mj)|0;
-      H=G;G=F;F=E;E=(D+t1)|0;D=C;C=B;B=A;A=(t1+t2)|0;
-    }
-    h=[(h[0]+A)|0,(h[1]+B)|0,(h[2]+C)|0,(h[3]+D)|0,(h[4]+E)|0,(h[5]+F)|0,(h[6]+G)|0,(h[7]+H)|0];
-  }
-  return h.map(x=>('00000000'+(x>>>0).toString(16)).slice(-8)).join('');
-}
-const OK='380d32e6a75af18e9f27954b71873bd58f0c1a283dafbf9a3f0706199846fabd';
-const mk=(id,pw)=>sha256('kips-exam-2026|'+id.trim().toLowerCase()+'|'+pw);
-const tokenOf=()=>sha256(OK+'|session');
 const body=document.body;
 const store=(k,v)=>{try{return v===undefined?localStorage.getItem(k):localStorage.setItem(k,v)}catch(e){return null}};
-const sstore=(k,v)=>{try{return v===undefined?sessionStorage.getItem(k):sessionStorage.setItem(k,v)}catch(e){return null}};
-function authed(){
-  if(sstore('kips_auth')===tokenOf())return true;
-  try{const j=JSON.parse(store('kips_auth_keep')||'null');if(j&&j.t===tokenOf()&&j.e>Date.now())return true}catch(e){}
-  return false;
+/* wait for the Firebase module (loaded in <head>) */
+function withFb(ok,bad){
+  if(window.fb)return ok();
+  if(window.fbError)return bad&&bad();
+  let done=false;const fin=f=>{if(done)return;done=true;if(f)f()};
+  window.addEventListener('fb-ready',()=>fin(ok),{once:true});
+  window.addEventListener('fb-error',()=>fin(bad),{once:true});
+  setTimeout(()=>fin(bad),15000);
 }
+const toEmail=v=>{v=String(v).trim().toLowerCase();return v.indexOf('@')<0?v+'@kips.com':v};
+const AUTH_MSG={
+  'auth/invalid-credential':'Incorrect email or password.','auth/wrong-password':'Incorrect email or password.',
+  'auth/user-not-found':'Incorrect email or password.','auth/invalid-login-credentials':'Incorrect email or password.',
+  'auth/invalid-email':'Enter a valid email address.','auth/user-disabled':'This account is disabled.',
+  'auth/too-many-requests':'Too many attempts. Wait a few minutes and try again.',
+  'auth/network-request-failed':'No internet connection.',
+  'auth/operation-not-allowed':'Email/Password sign-in is not enabled in Firebase Authentication.',
+  'auth/unauthorized-domain':'This website address is not listed in Firebase Authorized domains.',
+  'auth/invalid-api-key':'The Firebase API key is not valid.','auth/api-key-not-valid':'The Firebase API key is not valid.'
+};
+const authMsg=e=>AUTH_MSG[e&&e.code]||('Sign-in failed ('+((e&&(e.code||e.message))||'unknown')+').');
 const reduce=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;
 const logo=(document.querySelector('img.lg')||{}).src||'';
 const ico={
@@ -3043,28 +3155,28 @@ function build(){
     d.addEventListener('pointermove',e=>{const r=d.getBoundingClientRect(),px=(e.clientX-r.left)/r.width-.5,py=(e.clientY-r.top)/r.height-.5;card.style.setProperty('--ry',(px*14).toFixed(2)+'deg');card.style.setProperty('--rx',(-py*10).toFixed(2)+'deg')},{passive:true});
     d.addEventListener('pointerleave',()=>{card.style.setProperty('--ry','0deg');card.style.setProperty('--rx','0deg')});
   }
-  card.addEventListener('submit',e=>{
+  card.addEventListener('submit',async e=>{
     e.preventDefault();
     if(Date.now()<lockUntil)return;
     if(!id.value.trim()||!pw.value){err.textContent='Enter your email and password.';card.classList.remove('shake');void card.offsetWidth;card.classList.add('shake');return}
     btn.classList.add('busy');btn.disabled=true;
-    setTimeout(()=>{
-      const good=mk(id.value,pw.value)===OK;
-      btn.classList.remove('busy');
-      if(good){
-        failN=0;btn.classList.add('done');btn.querySelector('.t').textContent='Welcome';btn.disabled=false;
-        sstore('kips_auth',tokenOf());
-        if(keep.checked)store('kips_auth_keep',JSON.stringify({t:tokenOf(),e:Date.now()+30*864e5}));else try{localStorage.removeItem('kips_auth_keep')}catch(x){}
-        card.classList.add('ok');
-        setTimeout(()=>{d.classList.add('out');body.classList.remove('locked');window.dispatchEvent(new Event('resize'));startIdle();setTimeout(()=>d.remove(),900)},reduce?0:650);
-      }else{
-        failN++;btn.disabled=false;pw.value='';
-        card.classList.remove('shake');void card.offsetWidth;card.classList.add('shake');
+    try{
+      await new Promise((ok,bad)=>withFb(ok,()=>bad({code:'fb-load',message:'Could not load Firebase. Check the internet connection.'})));
+      await fb.setPersist(keep.checked);
+      if(keep.checked)store('kips_auth_keep','1');else try{localStorage.removeItem('kips_auth_keep')}catch(x){}
+      await fb.signIn(toEmail(id.value),pw.value);
+      failN=0;                       /* success: onUser() below opens the app */
+    }catch(ex){
+      btn.classList.remove('busy');btn.disabled=false;pw.value='';
+      const msg=authMsg(ex);
+      if(msg.indexOf('Incorrect')===0){
+        failN++;
         if(failN>=5){lockUntil=Date.now()+30000;failN=0;tick()}
-        else err.textContent='Incorrect email or password. '+(5-failN)+' attempt'+(5-failN===1?'':'s')+' left.';
-        pw.focus();
-      }
-    },reduce?0:420);
+        else err.textContent=msg+' '+(5-failN)+' attempt'+(5-failN===1?'':'s')+' left.';
+      }else err.textContent=ex&&ex.code==='fb-load'?ex.message:msg;
+      card.classList.remove('shake');void card.offsetWidth;card.classList.add('shake');
+      pw.focus();
+    }
   });
   function tick(){
     const s=Math.ceil((lockUntil-Date.now())/1000);
@@ -3073,11 +3185,31 @@ function build(){
   }
   setTimeout(()=>id.focus(),reduce?0:900);
 }
-function lock(){
+let locking=false,entering=false;
+async function lock(){
+  if(locking)return;locking=true;entering=false;
   clearTimeout(idleT);
-  try{sessionStorage.removeItem('kips_auth');localStorage.removeItem('kips_auth_keep')}catch(e){}
+  try{if(window.__kipsCloud){await window.__kipsCloud.flush();window.__kipsCloud.stop()}}catch(e){}
+  try{if(window.fb)await fb.signOut()}catch(e){}
+  try{localStorage.removeItem('kips_auth_keep')}catch(e){}
   const m=document.getElementById('modalRoot');if(m)m.innerHTML='';
   body.classList.add('locked');build();
+  locking=false;
+}
+function setChip(mail){const b=document.getElementById('lgMail');if(b)b.textContent=mail||''}
+/* signed in: load the cloud data first, then open the app */
+async function enter(user){
+  if(entering||locking||!body.classList.contains('locked'))return;
+  entering=true;
+  build();
+  const d=document.getElementById('login');
+  const btn=d.querySelector('#lgGo'),card=d.querySelector('.lg-card');
+  btn.classList.add('busy');btn.disabled=true;
+  setChip(user.email);
+  try{if(window.__kipsCloud)await window.__kipsCloud.start(user)}catch(e){console.error(e)}
+  btn.classList.remove('busy');btn.classList.add('done');btn.querySelector('.t').textContent='Welcome';
+  card.classList.add('ok');
+  setTimeout(()=>{d.classList.add('out');body.classList.remove('locked');window.dispatchEvent(new Event('resize'));startIdle();setTimeout(()=>d.remove(),900);entering=false},reduce?0:650);
 }
 function startIdle(){
   clearTimeout(idleT);
@@ -3090,7 +3222,7 @@ function startIdle(){
 function addLogout(){
   const foot=document.querySelector('.rail-foot');
   if(foot&&!document.getElementById('lgOut')){
-    const u=document.createElement('div');u.className='userchip';u.innerHTML='<span>Signed in as<br><b>hamnan@kips.com</b></span><button class="lgout" id="lgOut" type="button">Sign out</button>';foot.appendChild(u);
+    const u=document.createElement('div');u.className='userchip';u.innerHTML='<span>Signed in as<br><b id="lgMail"></b></span><button class="lgout" id="lgOut" type="button">Sign out</button>';foot.appendChild(u);
     document.getElementById('lgOut').onclick=lock;
   }
   const mt=document.querySelector('.mobtop');
@@ -3098,7 +3230,22 @@ function addLogout(){
 }
 addLogout();
 window.__kipsAuth={lock};
-if(authed()){startIdle()}else{body.classList.add('locked');build()}
+/* start locked; Firebase tells us whether a saved session exists */
+body.classList.add('locked');build();
+{
+  const d0=document.getElementById('login'),b0=d0&&d0.querySelector('#lgGo');
+  if(b0){b0.classList.add('busy');b0.disabled=true}
+  const unbusy=()=>{if(b0&&!entering){b0.classList.remove('busy');b0.disabled=false}};
+  withFb(()=>{
+    fb.onUser(u=>{
+      if(u)enter(u);
+      else{unbusy();if(!body.classList.contains('locked')&&!locking)lock()}
+    });
+  },()=>{
+    unbusy();const er=document.getElementById('lgErr');
+    if(er)er.textContent='Could not load Firebase. Check the internet connection and reload.';
+  });
+}
 })();
 
 </script>
