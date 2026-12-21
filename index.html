@@ -354,6 +354,18 @@ table.heat td{text-align:center;font-weight:650;color:#111;min-width:52px}
 <nav class="mobbar" id="mobbar" aria-label="Main navigation"></nav>
 <div id="modalRoot"></div>
 <div id="printRoot"></div>
+<style>
+.psheet{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:3mm}
+@media print{.psheet{height:186mm;overflow:hidden}}
+.pdoc .pass{box-sizing:border-box;border:1px dashed #777;padding:4mm 6mm;display:flex;flex-direction:column;justify-content:space-between;gap:3mm;background:#fff;color:#111;min-width:0}
+.pbrand{display:flex;align-items:center;justify-content:center;gap:3mm}.pbrand img{height:17mm}
+.pbrand b{font:900 34px/1 Arial,sans-serif}.pbrand span{font:700 13px/1.25 Arial,sans-serif;letter-spacing:.18em}
+.pdoc .pass table{font-size:12.5px;table-layout:fixed}
+.pdoc .pass th,.pdoc .pass td{padding:4px 6px;text-align:center;white-space:normal;overflow-wrap:anywhere}
+.pdoc .pass th{background:#ddd;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.pass tr th:first-child:not([colspan]){width:32%}
+.pfoot{border-top:2px solid #333;padding-top:1.5mm;text-align:center;font-size:10px;font-weight:600}
+</style>
 <style id="pgStyle"></style>
 <div id="toasts" aria-live="polite"></div>
 
@@ -2935,6 +2947,91 @@ function theme(set){
 }
 $('#themeBtn').onclick=()=>{let t='system';try{t=localStorage.getItem(KEY+'_t')||'system'}catch(e){}theme(t==='system'?'dark':t==='dark'?'light':'system')};
 theme();
+/* ===== Teachers, class incharges & PTM envelope passes ===== */
+const TPF='PROF. ';
+const STAFF0=[['IMRAN','Physics'],['TALHA','Physics'],['ARFAN','Physics'],['NADEEM','Physics'],['ARSLAN SHAKEEL','Chemistry'],['SYED USAMA','Chemistry'],['NADEEM SAHI','Biology'],['SYED AHMED','Math'],['HAMMAD','Math'],['REHAN','Math'],['TAQI ABBAS','English'],['USAMA NAYYAR','English'],['RIZWAN','English'],['SHARAFAT','Urdu'],['UZMAN','Urdu'],['MALIK IRFAN','Urdu'],['HAFIZ NASEEM','IS. Studies'],['SHEHBAZ','IS. Studies'],['RASHID','IS. Studies'],['WAKEEL','Computer'],['ABU BAKAR','Computer']];
+const INC0={'EB-35':'IMRAN','CSB-41+42':'TALHA','CSB-40':'NADEEM','MB-14':'SYED USAMA','MB-13':'NADEEM SAHI','EB-36':'SYED AHMED','CSB-18':'REHAN','CSB-15':'TAQI ABBAS','CSB-16':'USAMA NAYYAR','CSB-17':'RIZWAN','MB-34':'UZMAN','CSB-19':'MALIK IRFAN','MB-33':'HAFIZ NASEEM','CSB-39':'RASHID','CSB-37':'WAKEEL','CSB-38':'ABU BAKAR'};
+const ALIAS={'IRFAN':'ARFAN','NASEEM':'HAFIZ NASEEM','SYED AHMAD':'SYED AHMED','IRFAN MALIK':'MALIK IRFAN','ABU BAKR':'ABU BAKAR','SHAHBAZ':'SHEHBAZ'};
+const SKEYS=[['PHY','Physics','Physics'],['CHEM','Chemistry','Chemistry'],['BIO','Biology','Biology'],['MATH','Math','Math'],['COMP','Computer','Computer'],['ENG','English','English'],['URDU','Urdu','Urdu'],['ISL','Isl / P.S','IS. Studies'],['TQ','T.Q','IS. Studies']];
+const keyOf=n=>/phy/i.test(n)?'PHY':/chem/i.test(n)?'CHEM':/bio/i.test(n)?'BIO':/math/i.test(n)?'MATH':/comp/i.test(n)?'COMP':/eng/i.test(n)?'ENG':/urdu/i.test(n)?'URDU':/t\.?q/i.test(n)?'TQ':/isl|p\.s|pak/i.test(n)?'ISL':'';
+const fixName=n=>{if(!n)return'';const b=String(n).replace(/^\s*prof\.?\s*/i,'').trim().toUpperCase();return TPF+(ALIAS[b]||b)};
+const secKeys=s=>['PHY'].concat(s.group==='MB'?['CHEM','BIO']:s.group==='EB'?['CHEM','MATH']:['COMP','MATH'],['ENG','URDU','ISL','TQ']);
+function staff(){
+  if(!S.staff)S.staff={list:STAFF0.map(([n,d])=>({n:TPF+n,d})),inc:{},map:{}};
+  const st=S.staff;
+  S.sections.forEach(s=>{
+    if(st.inc[s.id]===undefined&&INC0[s.id])st.inc[s.id]=TPF+INC0[s.id];
+    if(st.map[s.id])return;const m=st.map[s.id]={};
+    ((S.T&&S.T.tests)||[]).forEach(t=>{const c=t.cfg&&t.cfg[s.id];if(c)c.subs.forEach(x=>{const k=keyOf(x.name||x.k);if(k&&x.teacher&&!m[k])m[k]=fixName(x.teacher)})});
+    secKeys(s).forEach(k=>{if(m[k])return;const dept=SKEYS.find(x=>x[0]===k)[2],all=st.list.filter(p=>p.d===dept),inc=all.find(p=>p.n===st.inc[s.id]);
+      if(k!=='TQ'){if(inc)m[k]=inc.n;else if(all.length===1)m[k]=all[0].n}});
+  });
+  return st;
+}
+/* writes assignments into marks sheets; force = the one cell the user just changed */
+function applyStaff(force){
+  const st=staff();
+  S.sections.forEach(s=>{
+    const m=st.map[s.id]||{};
+    const put=(o,k)=>{if(!o||!k)return;if(force&&force[0]===s.id&&force[1]===k)o.teacher=m[k]||'';else o.teacher=o.teacher?fixName(o.teacher):(m[k]||'')};
+    ((S.T&&S.T.tests)||[]).forEach(t=>{const c=t.cfg&&t.cfg[s.id];if(c)c.subs.forEach(x=>put(x,keyOf(x.name||x.k)))});
+    subjectsOf(s).forEach(j=>{const id=s.id+'|'+j.id;S.meta[id]=S.meta[id]||{};put(S.meta[id],keyOf(j.name))});
+  });
+}
+const pick=(cur,list,attr)=>'<select class="in" '+attr+'>'+optHtml([['','— Select —']].concat(list.map(p=>[p.n,p.n])),cur||'')+'</select>';
+function teacherSheet(){
+  const st=staff(),L=st.list.slice(),order=['Physics','Chemistry','Biology','Math','English','Urdu','IS. Studies','Computer'];
+  L.sort((a,b)=>order.indexOf(a.d)-order.indexOf(b.d));
+  return '<table><thead><tr><th>Sr#</th><th>Prof name</th><th>Class incharge</th><th>Department</th><th style="width:28%">Sign</th></tr></thead><tbody>'+L.map((p,i)=>{
+    const first=!i||L[i-1].d!==p.d,inc=S.sections.filter(s=>st.inc[s.id]===p.n).map(s=>(s.year==='1'?'PFY-':'SY-')+s.id).join(', ');
+    return '<tr><td class="c">'+(i+1)+'</td><td>'+esc(p.n)+'</td><td>'+esc(inc)+'</td>'+(first?'<td class="c" rowspan="'+L.filter(q=>q.d===p.d).length+'">'+(p.d==='IS. Studies'?'Islamiyat':p.d)+'</td>':'')+'<td></td></tr>'}).join('')+'</tbody></table>';
+}
+function vTeach(v){
+  const st=staff();
+  v.innerHTML=head('Teachers & incharges','Class incharges, subject teachers and the staff sign sheet')+
+  '<div class="card" style="margin-bottom:14px"><h2>Section-wise subject teachers</h2><p class="hint">A change here updates that section’s marks sheets in every test.</p><div class="tw free"><table><thead><tr><th>Section</th><th>Class incharge</th>'+SKEYS.map(k=>'<th>'+k[1]+'</th>').join('')+'</tr></thead><tbody>'+
+  S.sections.map(s=>'<tr><td><b>'+esc(s.id)+'</b></td><td>'+pick(st.inc[s.id],st.list,'data-s="'+esc(s.id)+'" data-k="INC" style="min-width:170px"')+'</td>'+SKEYS.map(([k,,d])=>'<td>'+(secKeys(s).includes(k)?pick(st.map[s.id][k],st.list.filter(p=>p.d===d),'data-s="'+esc(s.id)+'" data-k="'+k+'" style="min-width:150px"'):'<span class="hint">–</span>')+'</td>').join('')+'</tr>').join('')+
+  '</tbody></table></div></div><div class="card"><h2>Teacher list</h2><div class="toolbar"><div class="f"><label for="nT">New teacher</label><input class="in" id="nT" placeholder="Name"></div><div class="f"><label for="nD">Department</label><select class="in" id="nD">'+optHtml(DEPTS.map(d=>[d,d]))+'</select></div><button type="button" class="btn" id="nAdd">Add teacher</button><button type="button" class="btn pri" id="tPrint">Print sign sheet</button></div><div class="tw free pdoc">'+teacherSheet()+'</div></div>';
+  $$('select[data-s]',v).forEach(e=>e.onchange=()=>{const s=e.dataset.s,k=e.dataset.k;if(k==='INC')st.inc[s]=e.value;else{st.map[s][k]=e.value;applyStaff([s,k])}save();render()});
+  $('#nAdd').onclick=()=>{const n=$('#nT').value.trim();if(!n){toast('Enter the teacher’s name first.',true);return}st.list.push({n:fixName(n),d:$('#nD').value});save();render()};
+  $('#tPrint').onclick=()=>printDoc('<h2 style="text-align:center;margin:0 0 8px">KIPS COLLEGE SHEIKHUPURA — TEACHERS</h2>'+teacherSheet(),false);
+}
+const PS={year:'1',sec:'ALL'};
+const ptmCfg=()=>S.ptm||(S.ptm={title:'PTM '+S.settings.session,address:'Sargodha Road, Near Sui Gas Office, Sheikhupura',phone:'056-3791942-3',fb:'kips college sheikhupura'});
+function passList(){
+  return S.sections.filter(s=>s.year===PS.year&&(PS.sec==='ALL'||s.id===PS.sec)).map(s=>({s,l:S.students.filter(x=>x.sec===s.id).sort((a,b)=>natKey(a.roll).localeCompare(natKey(b.roll)))})).filter(g=>g.l.length);
+}
+function passHTML(s,x){
+  const c=ptmCfg(),y=s.year==='1';
+  return '<div class="pass"><div class="pbrand"><img src="'+LOGO+'" alt=""><b>KIPS</b><span>COLLEGE<br>SHEIKHUPURA</span></div><table><tbody><tr><th colspan="2">'+esc(c.title)+'</th></tr><tr><td colspan="2" style="text-align:center">PART-'+(y?1:2)+'</td></tr>'+
+  [['Section:',s.id],['Roll No.',(y?'PFY-':'SY-')+s.group+'-'+x.roll],['Stud. Name:',x.name],['Incharge:',staff().inc[s.id]||'']].map(([a,b])=>'<tr><th>'+a+'</th><td>'+esc(b)+'</td></tr>').join('')+
+  '</tbody></table><div class="pfoot">'+esc(c.address)+'<br>Phone: '+esc(c.phone)+' &nbsp; Facebook: '+esc(c.fb)+'</div></div>';
+}
+/* every section starts on a new page; 4 passes per A4 landscape page */
+function passPages(groups){
+  let h='';groups.forEach(g=>{for(let i=0;i<g.l.length;i+=4)h+='<div class="brk psheet">'+g.l.slice(i,i+4).map(x=>passHTML(g.s,x)).join('')+'</div>'});return h;
+}
+function vPass(v){
+  const c=ptmCfg(),secs=S.sections.filter(s=>s.year===PS.year);if(PS.sec!=='ALL'&&!secs.some(s=>s.id===PS.sec))PS.sec='ALL';
+  const G=passList(),n=G.reduce((a,g)=>a+g.l.length,0),pages=G.reduce((a,g)=>a+Math.ceil(g.l.length/4),0);
+  v.innerHTML=head('PTM envelope passes','4 passes on each A4 page, printed class by class')+
+  '<div class="card" style="margin-bottom:14px"><div class="toolbar"><div class="f"><label for="pY">Year</label><select class="in" id="pY">'+yearOpts(PS.year)+'</select></div><div class="f"><label for="pS">Section</label><select class="in" id="pS">'+optHtml([['ALL','All sections']].concat(secs.map(s=>[s.id,s.id])),PS.sec)+'</select></div>'+
+  [['title','Heading'],['address','Address'],['phone','Phone'],['fb','Facebook']].map(([k,l])=>'<div class="f"><label for="p_'+k+'">'+l+'</label><input class="in" id="p_'+k+'" data-c="'+k+'" value="'+esc(c[k])+'"></div>').join('')+
+  '<button type="button" class="btn pri" id="pPrint">Print '+n+' passes</button></div><p class="hint">'+n+' students, '+pages+' pages. In the print window choose A4, landscape, scale 100%. Cut along the dashed lines.</p></div>'+
+  '<div class="card"><h2>Preview of the first page</h2><div style="overflow-x:auto"><div class="pdoc" style="min-width:860px;padding:8px">'+(G.length?'<div class="psheet">'+G[0].l.slice(0,4).map(x=>passHTML(G[0].s,x)).join('')+'</div>':'No students in this selection.')+'</div></div></div>';
+  $('#pY').onchange=e=>{PS.year=e.target.value;PS.sec='ALL';render()};
+  $('#pS').onchange=e=>{PS.sec=e.target.value;render()};
+  $$('[data-c]',v).forEach(e=>e.onchange=()=>{c[e.dataset.c]=e.value;save();render()});
+  $('#pPrint').onclick=()=>{if(!n){toast('No students in this selection.',true);return}printDoc(passPages(G),true)};
+}
+PAGES.splice(PAGES.length-2,0,['teachers','Teachers','prof'],['passes','PTM passes','exp']);
+const _render=render;
+render=function(){
+  ensureT();applyStaff();
+  const f={teachers:vTeach,passes:vPass}[page];
+  if(!f)return _render();
+  buildNav();f($('#view'));paintSaved();brandPaint();window.scrollTo(0,0);
+};
 const h0=(location.hash||'').slice(1);if(PAGES.some(p=>p[0]===h0))page=h0;
 render();
 
