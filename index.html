@@ -642,7 +642,7 @@ function paintSaved(){
 const secById=id=>S.sections.find(s=>s.id===id);
 const subjectsOf=sec=>S.subjects.filter(x=>x.year===sec.year&&x.group===sec.group);
 const subjById=id=>S.subjects.find(x=>x.id===id);
-const secStudents=id=>S.students.filter(s=>s.sec===id).sort((a,b)=>natKey(a.roll).localeCompare(natKey(b.roll)));
+const secStudents=id=>S.students.filter(s=>s.sec===id).sort((a,b)=>{const x=a.ord!=null,y=b.ord!=null;if(x&&y&&a.ord!==b.ord)return a.ord-b.ord;if(x!==y)return x?-1:1;return natKey(a.roll).localeCompare(natKey(b.roll))});
 const yearName=y=>y==='1'?'1st Year':y==='all'?'1st & 2nd Year':'2nd Year';
 const grpName=g=>S.groups[g]||g;
 const mkey=(sid,sj)=>sid+'|'+sj;
@@ -837,11 +837,14 @@ function vEntryBase(v){
    '<div class="f"><label for="mInv">Invigilator</label><input class="in" id="mInv" value="'+esc(meta.inv||'')+'" placeholder="Name"></div>'+
    '<div class="spacer"></div>'+
    '<button class="btn" id="bLock" type="button">'+(meta.locked?'Unlock sheet':'Lock sheet')+'</button>'+
+   '<button class="btn dng" id="bClr" type="button"'+(meta.locked?' disabled':'')+'>Clear sheet</button>'+
+   '<button class="btn" id="bOrd" type="button"'+(meta.locked?' disabled':'')+' title="Back to roll number order">Reset order</button>'+
+   '<button class="btn pri" id="bScan" type="button"'+(meta.locked?' disabled':'')+'>Scan sheets (AI)</button>'+
    '<button class="btn" id="bAbs" type="button"'+(meta.locked?' disabled':'')+'>Blank rows → Absent</button>'+
    '<button class="btn" id="bXl" type="button">'+ICON.exp+'Award list (Excel)</button></div>'+
    '<div class="stats" id="eStats"></div>'+
    '<p class="hint" style="margin:0 0 10px">Max marks '+(sj.obj+sj.sub)+'. Enter the total marks only. Press Enter to move on, ↑ ↓ to change row. Leave a box empty and the student becomes <b>A</b> (absent) automatically once you enter marks for a student below. You can also type <b>A</b>. Type marks over an A to correct it.</p>'+
-   '<div class="tw"><table><thead><tr><th class="c hide-sm">Sr</th><th>Roll no</th><th>Student name</th>'+(S.prefs.entryMode==='total'?'<th class="c">Total /'+(sj.obj+sj.sub)+'</th>':'<th class="c">Obj /'+sj.obj+'</th><th class="c">Sub /'+sj.sub+'</th><th class="n">Total</th>')+'<th class="c">Grade</th><th>Result</th></tr></thead><tbody id="eBody"></tbody></table></div></div>';
+   '<div class="tw"><table class="etbl"><thead><tr><th class="c dgh"></th><th class="c hide-sm">Sr</th><th>Roll no</th><th>Student name</th>'+(S.prefs.entryMode==='total'?'<th class="c">Total /'+(sj.obj+sj.sub)+'</th>':'<th class="c">Obj /'+sj.obj+'</th><th class="c">Sub /'+sj.sub+'</th><th class="n">Total</th>')+'<th class="c">Grade</th><th>Result</th></tr></thead><tbody id="eBody"></tbody></table></div></div>';
   v.innerHTML=h;bindEntryTop(v);
   const locked=!!meta.locked;
   const body=$('#eBody');
@@ -849,6 +852,14 @@ function vEntryBase(v){
   entryStats();
   $('#mDate').onchange=$('#mTch').oninput=$('#mInv').oninput=()=>{S.meta[sec.id+'|'+sj.id]=Object.assign(S.meta[sec.id+'|'+sj.id]||{},{date:$('#mDate').value,teacher:$('#mTch').value,inv:$('#mInv').value});save()};
   $('#bLock').onclick=()=>{const k=sec.id+'|'+sj.id;S.meta[k]=Object.assign(S.meta[k]||{},{locked:!meta.locked});save();render()};
+  $('#bClr').onclick=async()=>{
+    const sts=secStudents(sec.id);const n=sts.filter(s=>getM(s.id,sj.id)).length;
+    if(!n){toast('Sheet is already empty');return}
+    if(await ask('Clear sheet','Delete all marks of <b>'+n+'</b> students in <b>'+esc(sec.id)+' · '+esc(sj.name)+'</b>? This cannot be undone.','Clear sheet',true)){sts.forEach(s=>{delete S.marks[mkey(s.id,sj.id)]});save();render();toast('Sheet cleared')}
+  };
+  $('#bOrd').onclick=async()=>{if(await ask('Reset order','Arrange this section by roll number again?','Reset')){S.students.forEach(s=>{if(s.sec===sec.id)delete s.ord});save();render()}};
+  $('#bScan').onclick=()=>scanDialog(sec,sj);
+  if(!locked)bindDrag(body,sec);
   $('#bAbs').onclick=async()=>{
     const sts=secStudents(sec.id).filter(s=>{const m=getM(s.id,sj.id);return !m||(m.o==null&&m.s==null&&m.t==null&&(!m.st||m.st==='P'))});
     if(!sts.length){toast('No blank rows');return}
@@ -873,7 +884,7 @@ function entryRow(s,sj,i,locked){
   const inp=(f,max,val,lab)=>'<input class="mk'+(st==='A'?' ab':'')+'" inputmode="decimal" autocomplete="off" data-sid="'+esc(s.id)+'" data-f="'+f+'" data-max="'+max+'" value="'+esc(st==='A'?'A':(val==null?'':val))+'"'+(dis?' disabled':'')+' aria-label="'+lab+' marks, '+esc(s.name)+'">';
   const cells=tm?'<td class="c">'+inp('t',sj.obj+sj.sub,markT(m,sj),'Total')+'</td>'
     :'<td class="c">'+(sj.obj?inp('o',sj.obj,m.o,'Objective'):'<span class="hint">n/a</span>')+'</td><td class="c">'+(sj.sub?inp('s',sj.sub,m.s,'Subjective'):'<span class="hint">n/a</span>')+'</td><td class="n tot"></td>';
-  return '<tr data-sid="'+esc(s.id)+'"><td class="c hint hide-sm">'+i+'</td><td class="mono">'+esc(s.roll)+'</td><td class="name">'+esc(s.name)+'</td>'+
+  return '<tr data-sid="'+esc(s.id)+'"><td class="c dg'+(locked?' off':'')+'" title="Drag to reorder">&#8942;&#8942;</td><td class="c hint hide-sm sr">'+i+'</td><td class="mono">'+esc(s.roll)+'</td><td class="name">'+esc(s.name)+'</td>'+
    cells+'<td class="c gr"></td><td class="res"></td></tr>';
 }
 function rowState(sid,sj){
@@ -934,6 +945,159 @@ function onEntryKey(e){
     const nr=rows[ri+(e.key==='ArrowDown'?1:-1)];if(nr)tgt=$('.mk[data-f="'+el.dataset.f+'"]:not(:disabled)',nr);
   }
   if(e.key==='Enter'||tgt){e.preventDefault();if(tgt){tgt.focus();tgt.select()}}
+}
+
+
+/* ===== drag to reorder ===== */
+function bindDrag(body,sec){
+  let drag=null;
+  body.addEventListener('pointerdown',e=>{
+    const h=e.target.closest('.dg');if(!h||h.classList.contains('off'))return;
+    e.preventDefault();drag=h.closest('tr');drag.classList.add('dragging');
+    try{h.setPointerCapture(e.pointerId)}catch(x){}
+  });
+  body.addEventListener('pointermove',e=>{
+    if(!drag)return;
+    const rows=[...body.children].filter(r=>r!==drag);
+    for(const r of rows){const b=r.getBoundingClientRect();
+      if(e.clientY>b.top&&e.clientY<b.bottom){body.insertBefore(drag,e.clientY<b.top+b.height/2?r:r.nextSibling);break}}
+    const bb=body.closest('.tw');if(bb){const q=bb.getBoundingClientRect();if(e.clientY<q.top+30)bb.scrollTop-=12;else if(e.clientY>q.bottom-30)bb.scrollTop+=12}
+    if(e.clientY<60)window.scrollBy(0,-14);else if(e.clientY>innerHeight-60)window.scrollBy(0,14);
+  });
+  const end=()=>{
+    if(!drag)return;drag.classList.remove('dragging');drag=null;
+    const ids=[...body.children].map(r=>r.dataset.sid);
+    ids.forEach((id,i)=>{const st=S.students.find(x=>x.id===id);if(st)st.ord=i});
+    [...body.children].forEach((r,i)=>{const c=r.querySelector('.sr');if(c)c.textContent=i+1});
+    save();
+  };
+  body.addEventListener('pointerup',end);body.addEventListener('pointercancel',end);
+}
+
+/* ===== scan mark sheets with Groq vision ===== */
+const GQ={prov:'gemini',cfg:{gemini:{key:'',model:'gemini-3.8-flash'},groq:{key:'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',model:'qwen/qwen3.8-27b'}}};
+try{const z=JSON.parse(localStorage.getItem('kips_scan3')||'null');if(z){GQ.prov=z.prov||GQ.prov;Object.assign(GQ.cfg.gemini,z.gemini||{});Object.assign(GQ.cfg.groq,z.groq||{})}}catch(e){}
+const gqSave=()=>{try{localStorage.setItem('kips_scan3',JSON.stringify({prov:GQ.prov,gemini:GQ.cfg.gemini,groq:GQ.cfg.groq}))}catch(e){}};
+async function geminiRead(dataUrl,prompt){
+  const c=GQ.cfg.gemini;
+  for(let a=0;a<4;a++){
+    const ac=new AbortController();setTimeout(()=>ac.abort(),90000);const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(c.model)+':generateContent?key='+encodeURIComponent(c.key),{method:'POST',signal:ac.signal,headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({contents:[{parts:[{text:prompt},{inline_data:{mime_type:'image/jpeg',data:dataUrl.split(',')[1]}}]}],generationConfig:{temperature:0,responseMimeType:'application/json'}})});
+    if(r.status===429){toast('Rate limit, waiting 15s');await sleep(15000);continue}
+    if(!r.ok){let t='';try{t=(await r.json()).error.message}catch(x){}throw new Error('Gemini '+r.status+': '+t)}
+    const j=await r.json();const t=((j.candidates&&j.candidates[0]&&j.candidates[0].content.parts)||[]).map(p=>p.text||'').join('').replace(/```json|```/g,'');
+    const m=t.match(/\{[\s\S]*\}/);if(!m)throw new Error('No JSON in reply');
+    const o=JSON.parse(m[0]);return Array.isArray(o.rows)?o.rows:[];
+  }
+  throw new Error('Rate limit: try again in a minute');
+}
+function imgToJpeg(file,maxD){return new Promise((res,rej)=>{
+  const u=URL.createObjectURL(file),im=new Image();
+  im.onload=()=>{const k=Math.min(1,maxD/Math.max(im.width,im.height));const c=document.createElement('canvas');c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);
+    c.getContext('2d').drawImage(im,0,0,c.width,c.height);URL.revokeObjectURL(u);res(c.toDataURL('image/jpeg',.92))};
+  im.onerror=()=>{URL.revokeObjectURL(u);rej(new Error('Cannot read '+file.name))};im.src=u})}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function groqRead(dataUrl,max,sj){
+  const prompt='This is a photo of a school exam marks sheet (table with columns: Sr No, Roll No, Student Name, Student Sign, OBJ MARKS, SUB MARKS, TOTAL MARKS). Marks are handwritten in red ink, names in print. Read EVERY student row from top to bottom, one output row per printed Sr No. For each row return: roll (6-digit Roll No, printed), obj (handwritten OBJ MARKS), sub (handwritten SUB MARKS), total (handwritten TOTAL MARKS). Use null for any box that is empty or unreadable. Rows with no marks at all must have obj, sub and total all null. If a value was overwritten or corrected, return the final, clearly intended number in the TOTAL box. Use "A" in total only if the sheet literally says A/Abs/Absent. Never invent or calculate numbers. Ignore signatures and header text. Digits are easy to confuse (4 vs 1, 7 vs 1, 3 vs 8, 5 vs 6): look closely at each handwritten digit and check that obj + sub equals total. Maximum total marks is '+max+'. Reply with ONLY this JSON, no other text: {"rows":[{"sr":1,"roll":"261401","obj":12,"sub":33,"total":45}]}';
+  if(GQ.prov==='gemini')return geminiRead(dataUrl,prompt);
+  const body={model:GQ.cfg.groq.model,temperature:0,max_tokens:4096,messages:[{role:'user',content:[{type:'text',text:prompt},{type:'image_url',image_url:{url:dataUrl}}]}]};
+  let useFmt=true;
+  for(let a=0;a<4;a++){
+    const b=Object.assign({},body);if(useFmt)b.response_format={type:'json_object'};
+    const r=await fetch('https://api.groq.com/openai/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+GQ.cfg.groq.key},body:JSON.stringify(b)});
+    if(r.status===429){const w=parseFloat(r.headers.get('retry-after'))||12;toast('Rate limit, waiting '+Math.ceil(w)+'s');await sleep(w*1000+500);continue}
+    if(!r.ok){let t='';try{t=(await r.json()).error.message}catch(x){}
+      if(r.status===400&&useFmt&&/response_format|json/i.test(t)){useFmt=false;continue}
+      throw new Error('Groq '+r.status+': '+t)}
+    const j=await r.json();let t=String(j.choices[0].message.content||'');
+    t=t.replace(/<think>[\s\S]*?<\/think>/g,'').replace(/```json|```/g,'');
+    const m=t.match(/\{[\s\S]*\}/);if(!m)throw new Error('No JSON in reply');
+    const o=JSON.parse(m[0]);return Array.isArray(o.rows)?o.rows:[];
+  }
+  throw new Error('Rate limit: try again in a minute');
+}
+function scanDialog(sec,sj){
+  const max=sj.obj+sj.sub;let found=[];
+  const bg=modal('<h2>Scan mark sheets · '+esc(sec.id)+' · '+esc(sj.name)+'</h2>'+
+   '<div class="toolbar"><div class="f"><label for="gProv">Provider</label><select class="in" id="gProv"><option value="gemini">Gemini (best for handwriting)</option><option value="groq">Groq</option></select></div>'+
+   '<div class="f" style="flex:1 1 220px"><label for="gKey">API key</label><input class="in" id="gKey" type="password" autocomplete="off"></div>'+
+   '<div class="f" style="flex:1 1 200px"><label for="gMod">Model</label><input class="in" id="gMod"></div></div>'+
+   '<p class="hint">Free Gemini key: aistudio.google.com/apikey. Key stays in this browser only. Use flat, sharp, well lit photos.</p>'+
+   '<div class="f"><label for="gFiles">Sheet images</label><input class="in" id="gFiles" type="file" accept="image/*" multiple></div>'+
+   '<div class="f" style="margin-top:8px"><label for="gXl">Backup: Excel sheet (.xlsx) with roll numbers and marks</label><div style="display:flex;gap:8px;flex-wrap:wrap"><input class="in" id="gXl" type="file" accept=".xlsx"><button class="btn" id="gXlGo" type="button">Read Excel</button></div></div>'+
+   '<div id="gOut" style="margin-top:10px"></div><div class="acts"><button class="btn" data-x>Close</button><button class="btn" id="gGo">Read images</button><button class="btn pri" id="gApply" disabled>Apply ticked rows</button></div>',{wide:true,nofocus:true});
+  bg.querySelector('[data-x]').onclick=closeModal;
+  const pv=$('#gProv',bg),kf=$('#gKey',bg),mf=$('#gMod',bg);
+  const loadP=()=>{pv.value=GQ.prov;kf.value=GQ.cfg[GQ.prov].key;mf.value=GQ.cfg[GQ.prov].model};loadP();
+  pv.onchange=()=>{GQ.cfg[GQ.prov].key=kf.value.trim();GQ.cfg[GQ.prov].model=mf.value.trim()||GQ.cfg[GQ.prov].model;GQ.prov=pv.value;loadP()};
+  const out=$('#gOut',bg);
+  const paint=()=>{
+    out.innerHTML='<div class="tw free" style="max-height:48vh"><table><thead><tr><th class="c"></th><th>Roll</th><th>Student</th><th class="c">Marks /'+max+'</th><th>Status</th></tr></thead><tbody>'+
+     found.map((f,i)=>'<tr><td class="c"><input type="checkbox" data-i="'+i+'"'+(f.on?' checked':'')+(f.st?' disabled':'')+'></td><td class="mono">'+esc(f.roll)+'</td><td>'+esc(f.stu?f.stu.name:'—')+'</td><td class="c"><input class="mk" data-v="'+i+'" value="'+esc(f.val==null?'':f.val)+'"></td><td>'+(f.msg?'<span class="pill '+f.cls+'">'+esc(f.msg)+'</span>':'')+'</td></tr>').join('')+'</tbody></table></div>';
+    $('#gApply',bg).disabled=!found.some(f=>f.on);
+  };
+  const judge=f=>{
+    const v=String(f.val==null?'':f.val).trim();f.st=0;
+    if(!f.stu){f.msg='Roll not in section';f.cls='bad';f.on=false;f.st=1;return}
+    if(/^a/i.test(v)){f.msg='Absent';f.cls='mut';f.on=true;return}
+    if(v===''){f.msg='Blank / unreadable';f.cls='warn';f.on=false;return}
+    if(!/^\d+(\.\d{1,2})?$/.test(v)||parseFloat(v)>max){f.msg='Check value';f.cls='bad';f.on=false;return}
+    const m=getM(f.stu.id,sj.id);f.msg=(m&&(m.t!=null||m.o!=null||m.s!=null||m.st==='A'))?'Will replace':'OK';f.cls=f.msg==='OK'?'ok':'warn';f.on=true;
+  };
+  out.addEventListener('input',e=>{const i=e.target.dataset.v;if(i==null)return;const f=found[i];f.val=e.target.value;judge(f);const tr=e.target.closest('tr');tr.querySelector('input[type=checkbox]').checked=f.on;tr.querySelector('input[type=checkbox]').disabled=!!f.st;tr.lastElementChild.innerHTML=f.msg?'<span class="pill '+f.cls+'">'+esc(f.msg)+'</span>':'';$('#gApply',bg).disabled=!found.some(x=>x.on)});
+  out.addEventListener('change',e=>{const i=e.target.dataset.i;if(i==null)return;found[i].on=e.target.checked;$('#gApply',bg).disabled=!found.some(x=>x.on)});
+  $('#gGo',bg).onclick=async()=>{
+    GQ.prov=pv.value;GQ.cfg[GQ.prov].key=kf.value.trim();GQ.cfg[GQ.prov].model=mf.value.trim()||GQ.cfg[GQ.prov].model;
+    gqSave();
+    const files=[...$('#gFiles',bg).files];if(!GQ.cfg[GQ.prov].key){toast('Enter API key',true);return}if(!files.length){toast('Choose images',true);return}
+    const stus=secStudents(sec.id);const byRoll={};stus.forEach(s=>byRoll[String(s.roll).trim()]=s);
+    const byName={};stus.forEach(s=>byName[s.name.toUpperCase().replace(/\s+/g,' ').trim()]=s);
+    found=[];const seen={};const go=$('#gGo',bg);go.disabled=true;
+    for(let k=0;k<files.length;k++){
+      out.innerHTML='<p class="hint">Reading image '+(k+1)+' of '+files.length+'…</p>';
+      try{
+        if(k)await sleep(6500);const rows=await groqRead(await imgToJpeg(files[k],2400),max,sj);
+        rows.forEach(r=>{const roll=String(r.roll==null?'':r.roll).replace(/\D/g,'');
+          let stu=byRoll[roll]||byName[String(r.name||'').toUpperCase().replace(/\s+/g,' ').trim()];
+          const key=stu?stu.id:'x'+roll+found.length;if(seen[key])return;seen[key]=1;
+          const nn=x=>(x==null||x==='')?null:x;const tot=nn(r.total!=null?r.total:r.marks),ob=nn(r.obj),sb=nn(r.sub);let val=tot;if(val==null&&ob!=null&&sb!=null&&!isNaN(+ob)&&!isNaN(+sb))val=+ob+ +sb;const f={roll:stu?stu.roll:(roll||'?'),stu,val:val==null?'':val};judge(f);if(f.on&&tot!=null&&ob!=null&&sb!=null&&!/^a/i.test(String(tot))&&+ob+ +sb!==+tot){f.msg='Obj+Sub='+(+ob+ +sb)+', Total='+tot+' - check';f.cls='warn';f.on=false}found.push(f)});
+      }catch(err){const em=err.name==='AbortError'?'Timed out. Try again.':err.message;toast(em,true);out.innerHTML='<p class="fail">'+esc(em)+'</p>';go.disabled=false;return}
+    }
+    found.sort((a,b)=>(a.stu?stus.indexOf(a.stu):9999)-(b.stu?stus.indexOf(b.stu):9999));
+    go.disabled=false;paint();if(!found.length)out.innerHTML='<p class="hint">No rows read.</p>';
+  };
+  $('#gXlGo',bg).onclick=async()=>{
+    const fl=$('#gXl',bg).files[0];if(!fl){toast('Choose an Excel file',true);return}
+    const stus=secStudents(sec.id);const byRoll={};stus.forEach(x=>byRoll[String(x.roll).trim()]=x);
+    const cv=c=>{let v=c&&c.value;if(v&&typeof v==='object'){if(v.result!==undefined)v=v.result;else if(v.richText)v=v.richText.map(t=>t.text).join('');else if(v.text)v=v.text}return v==null?'':String(v).trim()};
+    try{
+      const wb=new ExcelJS.Workbook();await wb.xlsx.load(await fl.arrayBuffer());
+      found=[];const seen={};
+      wb.eachSheet(ws=>{
+        let cT=0,cO=0,cS=0,cR=0;
+        ws.eachRow((row,rn)=>{
+          const vals=[];row.eachCell({includeEmpty:true},(c,ci)=>vals[ci]=cv(c));
+          if(!cR||rn<12){vals.forEach((t,ci)=>{const h=String(t).toLowerCase();if(/roll/.test(h)){cR=ci;cT=cO=cS=0}});
+            vals.forEach((t,ci)=>{const h=String(t).toLowerCase();if(/^total|total\s*marks|^marks/.test(h)&&!/max/.test(h))cT=ci;else if(/obj/.test(h))cO=ci;else if(/sub/.test(h)&&!/subject/.test(h))cS=ci})}
+          let rc=0,stu=null;
+          for(let ci=1;ci<vals.length;ci++){const q=String(vals[ci]||'').replace(/\.0+$/,'');if(byRoll[q]){stu=byRoll[q];rc=ci;break}}
+          if(!stu||seen[stu.id])return;seen[stu.id]=1;
+          let val='';
+          if(cT&&vals[cT]!=null&&vals[cT]!=='')val=vals[cT];
+          else if(cO&&cS&&vals[cO]!==''&&vals[cS]!==''&&vals[cO]!=null&&vals[cS]!=null&&!isNaN(+vals[cO])&&!isNaN(+vals[cS]))val=+vals[cO]+ +vals[cS];
+          else if(!cT){for(let ci=vals.length-1;ci>rc;ci--){if(vals[ci]!==''&&vals[ci]!=null&&(/^\d+(\.\d+)?$/.test(vals[ci])||/^a/i.test(vals[ci]))){val=vals[ci];break}}}
+          const f={roll:stu.roll,stu,val};judge(f);found.push(f);
+        });
+      });
+      found.sort((a,b)=>stus.indexOf(a.stu)-stus.indexOf(b.stu));
+      paint();if(!found.length)out.innerHTML='<p class="hint">No matching roll numbers found in this section.</p>';
+    }catch(err){out.innerHTML='<p class="fail">'+esc(err.message)+'</p>'}
+  };
+  $('#gApply',bg).onclick=()=>{
+    let n=0;found.forEach(f=>{if(!f.on||!f.stu)return;const v=String(f.val).trim();
+      if(/^a/i.test(v))setM(f.stu.id,sj.id,{st:'A',o:null,s:null,t:null});else setM(f.stu.id,sj.id,{st:'P',t:parseFloat(v),o:null,s:null});n++});
+    closeModal();render();toast(n+' marks filled');
+  };
 }
 
 /* ===== quick entry (by roll number) ===== */
@@ -2849,11 +3013,11 @@ render();
     const full=h.textContent;if(!full)return;
     const key=page+'|'+full;if(key===lastKey)return;lastKey=key;
     timers.forEach(clearTimeout);timers=[];
-    h.setAttribute('aria-label',full);h.style.minHeight=h.offsetHeight+'px';
+    const hp=h.parentElement;hp.style.minWidth=hp.offsetWidth+'px';hp.style.minHeight=hp.offsetHeight+'px';h.setAttribute('aria-label',full);h.style.minHeight=h.offsetHeight+'px';
     const sub=h.parentElement.querySelector('p'),st=sub?sub.textContent:'';
     if(sub){sub.setAttribute('aria-label',st);sub.style.minHeight=sub.offsetHeight+'px';sub.textContent=''}
     type(h,full,Math.max(22,Math.min(55,1400/full.length)),()=>{
-      if(sub&&st)type(sub,st,14);else h.appendChild(Object.assign(document.createElement('span'),{className:'tw-caret done'}));
+      if(sub&&st)type(sub,st,14,()=>{hp.style.minWidth=hp.style.minHeight=''});else{h.appendChild(Object.assign(document.createElement('span'),{className:'tw-caret done'}));hp.style.minWidth=hp.style.minHeight=''}
     });
   }
   new MutationObserver(()=>requestAnimationFrame(run)).observe(view,{childList:true});
@@ -3666,6 +3830,24 @@ img,svg,canvas{max-width:100%}
 .modal.rc>.rc-acts .btn{flex:1 1 120px;justify-content:center}
 .modal.rc>.rc-acts .btn:hover{transform:translateY(-2px)}
 @media (min-width:900px){.modal.rc>.mbar,.modal.rc>.rc-stage,.modal.rc>.rc-acts{max-width:780px}}
+
+/* ---------- entry sheet v3 ---------- */
+.etbl td:nth-last-child(-n+3){background:rgba(0,90,180,.10)}
+.etbl thead th:nth-last-child(-n+3){background:#0b3d91;color:#fff}
+.etbl td.tot{font-weight:800;font-size:15px;color:var(--accent)}
+.etbl td.gr{text-align:center;border-left:1px solid var(--line)}
+.etbl td.res{border-right:1px solid var(--line)}
+.etbl .mk{border:2px solid #4a90d9;background:#fff;color:#0b2a5a;font-size:15px;font-weight:700}
+.etbl .mk.ab{background:#fde8e6;border-color:#e0584c;color:#b3261e}
+.etbl .mk:disabled{background:#e8edf5;border-color:#b9c4d6}
+.etbl .gc{font-size:13px;padding:3px 10px}
+.etbl .pill{font-size:12.5px;padding:3px 12px}
+:root[data-theme="dark"] .etbl .mk{background:#0f1a30;color:#e7edf8;border-color:#5aa0ee}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .etbl .mk{background:#0f1a30;color:#e7edf8;border-color:#5aa0ee}}
+.etbl td.dg{cursor:grab;color:var(--muted);font-weight:900;letter-spacing:-2px;user-select:none;touch-action:none;width:28px;padding:0 4px}
+.etbl td.dg.off{opacity:.3;cursor:not-allowed}
+.etbl tr.dragging{background:var(--accent-soft)!important;box-shadow:0 6px 18px rgba(0,40,120,.35);position:relative;z-index:3}
+.etbl .dgh{width:28px;padding:0}
 </style>
 <script>
 /* ===== KIPS PRO: scroll progress, tilt, ripple, scroll reveal ===== */
