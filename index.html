@@ -7,7 +7,8 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/fireba
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged,
          setPersistence, browserLocalPersistence, browserSessionPersistence }
   from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
-import { getFirestore, collection, doc, getDocs, writeBatch, onSnapshot }
+import { getFirestore, collection, doc, getDocsFromServer, writeBatch, onSnapshot,
+         query, where, serverTimestamp, Timestamp }
   from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -24,40 +25,37 @@ try {
   const app = initializeApp(firebaseConfig);
   const auth = getAuth(app);
   const db = getFirestore(app);
-  const COL = "kips_state", CHUNK = 300000;   /* 300k chars stays well under the 1 MB document limit */
-
   window.fb = {
     auth, db,
     setPersist: keep => setPersistence(auth, keep ? browserLocalPersistence : browserSessionPersistence),
     signIn: (email, pw) => signInWithEmailAndPassword(auth, email, pw).then(r => r.user),
     signOut: () => signOut(auth),
     onUser: cb => onAuthStateChanged(auth, cb),
-    /* read all chunks; returns null when nothing is stored yet */
-    async load() {
-      const snap = await getDocs(collection(db, COL));
-      let meta = null; const parts = {};
-      snap.forEach(d => { if (d.id === "meta") meta = d.data(); else parts[d.id] = d.data().data; });
+    /* one document per record. Only documents changed after "since" (ms) are downloaded */
+    q(col, since) {
+      const c = collection(db, col);
+      return since ? query(c, where("t", ">", Timestamp.fromMillis(since))) : c;
+    },
+    async pull(col, since) { return (await getDocsFromServer(this.q(col, since))).docs; },
+    listen(col, since, cb, err) {
+      return onSnapshot(this.q(col, since), s => cb(s.docChanges().filter(c => c.type !== "removed" && !c.doc.metadata.hasPendingWrites).map(c => c.doc)), err);
+    },
+    async write(list) {   /* [{col,id,body}] */
+      for (let i = 0; i < list.length; i += 400) {
+        const b = writeBatch(db);
+        list.slice(i, i + 400).forEach(w => b.set(doc(db, w.col, w.id), { ...w.body, t: serverTimestamp() }));
+        await b.commit();
+      }
+    },
+    /* old single-field format, read once for migration */
+    async legacy() {
+      const snap = await getDocsFromServer(collection(db, "kips_state"));
+      let meta = null; const p = {};
+      snap.forEach(d => { if (d.id === "meta") meta = d.data(); else p[d.id] = d.data().data; });
       if (!meta) return null;
       let text = "";
-      for (let i = 0; i < meta.n; i++) {
-        if (typeof parts["c" + i] !== "string") throw new Error("Cloud data is incomplete (missing part " + i + ")");
-        text += parts["c" + i];
-      }
-      return { meta, text };
-    },
-    /* write everything in ONE atomic batch; stale chunks are removed */
-    async save(text, cid, email, oldN) {
-      const n = Math.max(1, Math.ceil(text.length / CHUNK));
-      const ts = Date.now();
-      const b = writeBatch(db);
-      for (let i = 0; i < n; i++) b.set(doc(db, COL, "c" + i), { i, data: text.slice(i * CHUNK, (i + 1) * CHUNK) });
-      for (let i = n; i < (oldN || 0); i++) b.delete(doc(db, COL, "c" + i));
-      b.set(doc(db, COL, "meta"), { n, ts, cid, by: email || "", size: text.length, v: 1 });
-      await b.commit();
-      return { n, ts };
-    },
-    watch(cb, errCb) {
-      return onSnapshot(doc(db, COL, "meta"), s => { if (!s.metadata.hasPendingWrites && s.exists()) cb(s.data()); }, errCb);
+      for (let i = 0; i < meta.n; i++) { if (typeof p["c" + i] !== "string") throw new Error("Old cloud data is incomplete"); text += p["c" + i]; }
+      return JSON.parse(text);
     }
   };
   console.log("Firebase initialized");
@@ -527,104 +525,158 @@ try{const r=localStorage.getItem(KEY);if(r)S=JSON.parse(r)}catch(e){}
 if(!S||!S.students)S=seedState();
 if(!S.prefs)S.prefs={entryMode:'total'};migrateTotal(S);
 let ver=0,cache=null,saveT=0,lastSaved=null;
-/* ===== cloud sync (Firestore) ===== */
+/* ===== cloud sync (Firestore): one document per record, only changes are sent and received ===== */
 const CID=Math.random().toString(36).slice(2,10);
-const CK={ts:KEY+'_cts',n:KEY+'_cn',dirty:KEY+'_dirty',bak:KEY+'_localbak'};
+const CK={dirty:KEY+'_dirty',bak:KEY+'_localbak'};
 const lget=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const lset=(k,v)=>{try{if(v==null)localStorage.removeItem(k);else localStorage.setItem(k,v)}catch(e){}};
-const cloud={on:false,ready:false,state:'off',msg:'',user:null,t:0,retry:0,busy:false,rev:0,unwatch:null,oldN:+lget(CK.n)||0,lastTs:+lget(CK.ts)||0};
-const hasWork=()=>{try{return Object.keys(S.marks||{}).length>0||(S.T&&S.T.tests||[]).some(t=>Object.keys(t.marks||{}).length>0)}catch(e){return false}};
+const cloud={on:false,ready:false,state:'off',msg:'',user:null,t:0,retry:0,job:null,unsubs:[],base:{},last:0};
+const COLS=['config','sections','subjects','students','marks','tests','test_marks','lists'];
+const ARR=['sections','subjects','students'];
+const stable=v=>JSON.stringify(v,(k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.keys(x).sort().reduce((o,n)=>(o[n]=x[n],o),{}):x);
+/* app state -> {"collection/id": json} */
+function flatten(st){
+  const f={},put=(c,id,v)=>{if(v!==undefined)f[c+'/'+encodeURIComponent(id)]=stable(v)};
+  for(const k in st){
+    if(ARR.includes(k)){st[k].forEach(x=>put(k,x.id,x));put('config','order_'+k,st[k].map(x=>x.id))}
+    else if(k==='marks'){for(const m in st.marks)put('marks',m,st.marks[m])}
+    else if(k==='T'&&st.T){
+      const {tests=[],lists={},...rest}=st.T,tm={};
+      tests.forEach(t=>{const {marks={},...info}=t;put('tests',t.id,info);for(const sid in marks)put('test_marks',t.id+'|'+sid,marks[sid])});
+      put('config','order_tests',tests.map(t=>t.id));put('config','T',rest);
+      for(const n in lists)put('lists',n,lists[n]);
+    }else put('config','f_'+k,st[k]);
+  }
+  return f;
+}
+/* {"collection/id": json} -> app state */
+function build_state(f){
+  const g={};COLS.forEach(c=>g[c]=new Map());
+  for(const key in f){const i=key.indexOf('/');g[key.slice(0,i)].set(decodeURIComponent(key.slice(i+1)),JSON.parse(f[key]))}
+  const cfg=g.config,st={marks:{}};
+  for(const [k,v] of cfg)if(k.startsWith('f_'))st[k.slice(2)]=v;
+  const ordered=(map,ord)=>{const out=[],seen=new Set();(ord||[]).forEach(id=>{if(map.has(id)){out.push(map.get(id));seen.add(id)}});for(const [id,v] of map)if(!seen.has(id))out.push(v);return out};
+  ARR.forEach(k=>st[k]=ordered(g[k],cfg.get('order_'+k)));
+  for(const [k,v] of g.marks)st.marks[k]=v;
+  if(cfg.has('T')){
+    const tests=ordered(g.tests,cfg.get('order_tests')).map(t=>({...t,marks:{}})),by=new Map(tests.map(t=>[t.id,t]));
+    for(const [k,v] of g.test_marks){const i=k.indexOf('|'),t=by.get(k.slice(0,i));if(t)t.marks[k.slice(i+1)]=v}
+    st.T={...cfg.get('T'),tests,lists:Object.fromEntries(g.lists)};
+  }
+  return st;
+}
+/* Firestore does not allow arrays inside arrays, so those values are kept as text */
+const nested=v=>Array.isArray(v)?v.some(x=>Array.isArray(x)||nested(x)):!!v&&typeof v==='object'&&Object.entries(v).some(([k,x])=>!k||/^__.*__$/.test(k)||nested(x));
+function pack(key,json){
+  const [col,id]=key.split('/');
+  if(json===undefined)return{col,id,body:{del:true,by:CID}};
+  const v=JSON.parse(json);
+  return{col,id,body:nested(v)?{j:json,by:CID}:{d:v,by:CID}};
+}
+/* what the cloud already has is remembered in IndexedDB */
+const idb=(mode,fn)=>new Promise((ok,bad)=>{const o=indexedDB.open('kips_sync',1);o.onupgradeneeded=()=>o.result.createObjectStore('s');o.onerror=()=>bad(o.error);
+  o.onsuccess=()=>{const tx=o.result.transaction('s',mode),r=fn(tx.objectStore('s'));tx.oncomplete=()=>{o.result.close();ok(r.result)};tx.onerror=()=>bad(tx.error)}});
+const keepBase=()=>idb('readwrite',s=>s.put({base:cloud.base,last:cloud.last},'base')).catch(()=>{});
+const since=()=>cloud.last?cloud.last-60000:0;
 function cloudErr(e){
   const c=(e&&e.code)||'';
   if(/permission-denied/.test(c))return 'Firestore rules do not allow this account';
+  if(/resource-exhausted/.test(c))return 'Daily Firebase free limit reached';
   if(/unavailable|network|deadline/.test(c))return 'No internet connection';
   if(/unauthenticated/.test(c))return 'Signed out. Please sign in again';
   return c||(e&&e.message)||'unknown error';
 }
+function redraw(){
+  const a=document.activeElement;
+  if(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)){a.addEventListener('blur',()=>setTimeout(redraw,50),{once:true});return}
+  render();
+}
+function useState_(st){
+  S=st;if(!S.prefs)S.prefs={entryMode:'total'};migrateTotal(S);ver++;cache=null;
+  try{localStorage.setItem(KEY,JSON.stringify(S));storeOK=true}catch(e){storeOK=false}
+}
+/* apply downloaded documents. An unsent local edit of the same record wins */
+function merge(docs){
+  const local=flatten(S);let changed=false;
+  for(const d of docs){
+    const x=d.data(),key=d.ref.parent.id+'/'+d.id;
+    if(x.t)cloud.last=Math.max(cloud.last,x.t.toMillis());
+    const json=x.del?undefined:x.j!==undefined?x.j:stable(x.d);
+    if(json===cloud.base[key])continue;
+    const mine=local[key]!==cloud.base[key];
+    if(json===undefined)delete cloud.base[key];else cloud.base[key]=json;
+    if(mine)continue;
+    if(json===undefined)delete local[key];else local[key]=json;
+    changed=true;
+  }
+  if(changed){useState_(build_state(local));redraw()}
+  if(docs.length)keepBase();
+}
 function cloudMark(){
   if(!(cloud.on&&cloud.ready))return;
-  cloud.rev++;lset(CK.dirty,'1');cloudSchedule();
+  lset(CK.dirty,'1');cloudSchedule();
 }
 function cloudSchedule(delay){
   clearTimeout(cloud.t);cloud.state='sync';paintSaved();
-  cloud.t=setTimeout(cloudPush,delay==null?1500:delay);
+  cloud.t=setTimeout(cloudPush,delay==null?1200:delay);
 }
 async function cloudPush(){
   clearTimeout(cloud.t);cloud.t=0;
   if(!(cloud.on&&cloud.ready&&window.fb))return;
-  if(cloud.busy){cloud.again=true;return}
-  if(!S||!S.students||!S.students.length)return;      /* never upload an empty state */
-  cloud.busy=true;cloud.again=false;cloud.state='sync';paintSaved();
-  const rev=cloud.rev;
-  try{
-    const r=await fb.save(JSON.stringify(S),CID,cloud.user&&cloud.user.email,cloud.oldN);
-    cloud.oldN=r.n;cloud.lastTs=r.ts;lset(CK.n,String(r.n));lset(CK.ts,String(r.ts));
-    if(rev===cloud.rev)lset(CK.dirty,null);
-    cloud.state='ok';cloud.msg='';clearTimeout(cloud.retry);
-  }catch(e){
-    console.error('Cloud save failed',e);
-    const m=cloudErr(e);
-    if(cloud.state!=='err'||cloud.msg!==m)toast('Cloud save failed: '+m,true);
-    cloud.state='err';cloud.msg=m;
-    clearTimeout(cloud.retry);cloud.retry=setTimeout(()=>cloudSchedule(0),30000);
-  }
-  cloud.busy=false;
-  if(cloud.state==='ok'&&(rev!==cloud.rev||cloud.again))cloudSchedule(300);
-  paintSaved();
+  if(cloud.job){await cloud.job;return cloudPush()}
+  if(!S||!S.students||!S.students.length)return;
+  cloud.job=(async()=>{
+    try{
+      const now=flatten(S),keys=Object.keys(now).filter(k=>now[k]!==cloud.base[k]).concat(Object.keys(cloud.base).filter(k=>!(k in now)));
+      if(keys.length){
+        cloud.state='sync';paintSaved();
+        await fb.write(keys.map(k=>pack(k,now[k])));
+        keys.forEach(k=>{if(k in now)cloud.base[k]=now[k];else delete cloud.base[k]});
+        await keepBase();
+      }
+      lset(CK.dirty,null);cloud.state='ok';cloud.msg='';clearTimeout(cloud.retry);
+    }catch(e){
+      console.error('Cloud save failed',e);
+      const m=cloudErr(e);
+      if(cloud.state!=='err'||cloud.msg!==m)toast('Cloud save failed: '+m,true);
+      cloud.state='err';cloud.msg=m;
+      clearTimeout(cloud.retry);cloud.retry=setTimeout(()=>cloudSchedule(0),30000);
+    }
+    paintSaved();
+  })();
+  await cloud.job;cloud.job=null;
 }
-async function cloudFlush(){
-  if(cloud.t){clearTimeout(cloud.t);cloud.t=0}
-  if(cloud.on&&cloud.ready&&lget(CK.dirty)==='1'){
-    for(let i=0;i<20&&cloud.busy;i++)await new Promise(r=>setTimeout(r,150));
-    await cloudPush();
-  }
-}
-function adopt(r){
-  const obj=JSON.parse(r.text);
-  if(!obj||!Array.isArray(obj.students))throw new Error('Cloud data is not valid');
-  if(S&&S.students&&S.students.length){try{if(JSON.stringify(S)!==r.text)lset(CK.bak,JSON.stringify(S))}catch(e){}}
-  S=obj;if(!S.prefs)S.prefs={entryMode:'total'};migrateTotal(S);
-  ver++;cache=null;
-  try{localStorage.setItem(KEY,JSON.stringify(S));storeOK=true}catch(e){storeOK=false}
-  cloud.oldN=r.meta.n;cloud.lastTs=r.meta.ts;lset(CK.n,String(r.meta.n));lset(CK.ts,String(r.meta.ts));lset(CK.dirty,null);
-  render();
-}
-async function cloudPull(){
-  try{const r=await fb.load();if(r){adopt(r);toast('Latest data loaded')}}
-  catch(e){toast('Could not load cloud data: '+cloudErr(e),true)}
-}
-function cloudBanner(m){
-  const old=document.getElementById('cloudNew');if(old)old.remove();
-  const b=document.createElement('div');b.id='cloudNew';
-  b.style.cssText='position:fixed;left:50%;transform:translateX(-50%);top:12px;z-index:9999;background:#16233a;color:#fff;padding:10px 14px;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.3);display:flex;gap:12px;align-items:center;font:600 13px Inter,system-ui,sans-serif;max-width:92vw';
-  const bs='border:0;border-radius:7px;padding:6px 10px;font:inherit;cursor:pointer;';
-  b.innerHTML='<span>Newer data from '+esc(m.by||'another device')+' is available.</span><button type="button" id="cnLoad" style="'+bs+'background:#4db3ff;color:#06213f">Load latest</button><button type="button" id="cnX" style="'+bs+'background:transparent;color:#fff">Dismiss</button>';
-  document.body.appendChild(b);
-  b.querySelector('#cnX').onclick=()=>b.remove();
-  b.querySelector('#cnLoad').onclick=async()=>{b.remove();await cloudPull()};
-}
+async function cloudFlush(){if(cloud.on&&cloud.ready&&lget(CK.dirty)==='1')await cloudPush()}
 async function cloudStart(user){
   cloud.user=user;cloud.on=true;cloud.ready=false;cloud.state='sync';paintSaved();
   try{
-    const r=await fb.load();
-    const dirty=lget(CK.dirty)==='1'||(!lget(CK.ts)&&hasWork());
-    if(r){
-      cloud.oldN=r.meta.n;
-      if(!dirty){ if(r.meta.ts!==cloud.lastTs)adopt(r); }
-      else if(r.meta.ts===cloud.lastTs){ cloud.ready=true;await cloudPush(); }
-      else{
-        const keepLocal=window.confirm('This device has changes that are not in the cloud, and the cloud also has newer data.\n\nOK = keep THIS device\'s data (overwrites the cloud)\nCancel = load the CLOUD data (this device\'s copy is kept as a backup)');
-        if(keepLocal){cloud.ready=true;await cloudPush();toast('This device\'s data was saved to the cloud')}
-        else adopt(r);
-      }
-    }else if(S&&S.students&&S.students.length){
-      cloud.ready=true;await cloudPush();
-      if(cloud.state==='ok')toast('Data uploaded to the cloud for the first time');
-    }
-    cloud.ready=true;
-    if(cloud.state!=='err')cloud.state='ok';
-    if(cloud.unwatch){try{cloud.unwatch()}catch(e){}}
-    cloud.unwatch=fb.watch(m=>{if(m.cid===CID||m.ts<=cloud.lastTs)return;cloudBanner(m)},()=>{});
+    const saved=await idb('readonly',s=>s.get('base')).catch(()=>null);
+    cloud.base=saved?saved.base:{};cloud.last=saved?saved.last:0;
+    const from=since();
+    const docs=(await Promise.all(COLS.map(c=>fb.pull(c,from)))).flat();
+    if(!from&&docs.length&&docs.some(d=>d.id==='_ready')){
+      /* first time on this device: take the cloud copy (local copy is kept as a backup) */
+      lset(CK.bak,JSON.stringify(S));
+      cloud.base={};
+      for(const d of docs){const x=d.data();if(x.t)cloud.last=Math.max(cloud.last,x.t.toMillis());if(!x.del&&d.id!=='_ready')cloud.base[d.ref.parent.id+'/'+d.id]=x.j!==undefined?x.j:stable(x.d)}
+      useState_(build_state(cloud.base));await keepBase();render();
+    }else if(!from){
+      /* new database: move the old single-field data (or this device's data) into records */
+      const old=await fb.legacy();
+      if(old&&lget(CK.dirty)!=='1'){lset(CK.bak,JSON.stringify(S));useState_(old)}
+      cloud.base={};
+      toast('Database is being organised. Please keep this page open…');
+      const now=flatten(S);
+      await fb.write(Object.keys(now).map(k=>pack(k,now[k])));
+      await fb.write([{col:'config',id:'_ready',body:{d:true,by:CID}}]);
+      cloud.base=now;const mk=(await fb.pull('config',0)).find(d=>d.id==='_ready');cloud.last=mk.data().t.toMillis();await keepBase();lset(CK.dirty,null);render();
+      toast('Database ready: every record is saved separately');
+    }else merge(docs.filter(d=>d.id!=='_ready'));
+    cloud.ready=true;cloud.state='ok';cloud.msg='';
+    cloud.unsubs.forEach(u=>u());
+    const live=since();
+    cloud.unsubs=COLS.map(c=>fb.listen(c,live,list=>merge(list.filter(d=>d.id!=='_ready')),e=>console.error(e)));
+    await cloudPush();
   }catch(e){
     console.error('Cloud load failed',e);
     cloud.state='err';cloud.msg=cloudErr(e);
@@ -635,9 +687,8 @@ async function cloudStart(user){
 }
 function cloudStop(){
   clearTimeout(cloud.t);clearTimeout(cloud.retry);
-  if(cloud.unwatch){try{cloud.unwatch()}catch(e){}cloud.unwatch=null}
+  cloud.unsubs.forEach(u=>u());cloud.unsubs=[];
   cloud.on=false;cloud.ready=false;cloud.state='off';cloud.user=null;
-  const b=document.getElementById('cloudNew');if(b)b.remove();
   paintSaved();
 }
 window.__kipsCloud={start:cloudStart,stop:cloudStop,flush:cloudFlush};
